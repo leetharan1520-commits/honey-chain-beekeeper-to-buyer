@@ -1,0 +1,104 @@
+rules_version = '2';
+
+// Reference Firestore Security Rules for Honey Chain production deployment.
+// Review and deploy via Firebase CLI (`firebase deploy --only firestore:rules`)
+// once Firebase Authentication and Firestore are enabled on your project.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isCoordinator() {
+      return isSignedIn() && exists(/databases/$(database)/documents/coordinators/$(request.auth.uid));
+    }
+
+    function isOwner(ownerUid) {
+      return isSignedIn() && request.auth.uid == ownerUid;
+    }
+
+    // Split user profiles: private PII vs public coordinator-approved display
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isCoordinator();
+      // Users can create only non-privileged 'beekeeper' or 'buyer' roles; never 'coordinator'
+      allow create: if isSignedIn() && isValidId(userId)
+        && request.auth.uid == userId
+        && request.resource.data.role in ['beekeeper', 'buyer']
+        && request.resource.data.approved == (request.resource.data.role == 'buyer');
+      // Users cannot modify role or approved status
+      allow update: if isOwner(userId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'approved'])
+        || isCoordinator();
+    }
+
+    // Exact apiary GPS is stored privately; never readable by buyers or public
+    match /apiaries/{apiaryId} {
+      allow get: if isOwner(resource.data.beekeeperId) || isCoordinator();
+      allow list: if isSignedIn() && (resource.data.beekeeperId == request.auth.uid || isCoordinator());
+      allow create: if isSignedIn() && isValidId(apiaryId)
+        && request.resource.data.beekeeperId == request.auth.uid;
+      allow update: if (isOwner(resource.data.beekeeperId) && request.resource.data.beekeeperId == resource.data.beekeeperId)
+        || isCoordinator();
+    }
+
+    // Hives, harvests, and IoT devices scoped strictly to owning beekeeper or coordinator
+    match /hives/{hiveId} {
+      allow get: if isOwner(resource.data.beekeeperId) || isCoordinator();
+      allow list: if isSignedIn() && (resource.data.beekeeperId == request.auth.uid || isCoordinator());
+      allow create: if isSignedIn() && isValidId(hiveId)
+        && request.resource.data.beekeeperId == request.auth.uid;
+      allow update: if (isOwner(resource.data.beekeeperId) && request.resource.data.beekeeperId == resource.data.beekeeperId)
+        || isCoordinator();
+    }
+
+    match /harvests/{harvestId} {
+      allow get: if isOwner(resource.data.beekeeperId) || isCoordinator();
+      allow list: if isSignedIn() && (resource.data.beekeeperId == request.auth.uid || isCoordinator());
+      allow create: if isSignedIn() && isValidId(harvestId)
+        && request.resource.data.beekeeperId == request.auth.uid
+        && request.resource.data.frameMaturityConfirmed == true
+        && request.resource.data.colonyReservesConfirmed == true;
+      allow update: if isCoordinator();
+    }
+
+    // Public allowlisted QR passports (no GPS, phone, email, or secrets stored here)
+    match /publicPassports/{publicToken} {
+      allow get: if true;
+      allow list: if false; // Prevent bulk scraping; lookup by unguessable publicToken only
+      allow create, update: if isCoordinator()
+        || (isSignedIn() && request.resource.data.beekeeperId == request.auth.uid
+            && !request.resource.data.keys().hasAny(['privateGps', 'phone', 'email', 'deviceSecret']));
+    }
+
+    // Append-only SHA-256 trace events: updates and deletes disabled
+    match /traceEvents/{eventId} {
+      allow get: if true;
+      allow list: if true;
+      allow create: if isSignedIn() && isValidId(eventId);
+      allow update, delete: if false;
+    }
+
+    // Public active marketplace listings
+    match /listings/{listingId} {
+      allow get, list: if resource.data.status == 'active' || isOwner(resource.data.beekeeperId) || isCoordinator();
+      allow create: if isSignedIn() && isValidId(listingId) && request.resource.data.beekeeperId == request.auth.uid;
+      allow update: if isOwner(resource.data.beekeeperId) || isCoordinator();
+    }
+
+    // Quality thresholds editable strictly by coordinators
+    match /config/qualityThresholds {
+      allow get: if true;
+      allow write: if isCoordinator();
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Honey Chain: Beekeeper-to-Buyer",
+  "description": "Honest honey traceability, harvest planning, processing evidence, and buyer marketplace connecting small-scale beekeepers and customers.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": []
+}
